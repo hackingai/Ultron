@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ULTRON AI - Advanced Core</title>
+    <style>
+        body { 
+            margin: 0; padding: 0; overflow: hidden; 
+            background-color: #000000; font-family: 'Consolas', monospace;
+        }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        
+        #ui-layer {
+            position: absolute; top: 30px; left: 30px;
+            color: #00ffff; pointer-events: none; z-index: 10;
+            text-shadow: 0 0 10px rgba(0, 255, 255, 0.5);
+        }
+        #ui-layer h2 { margin: 0 0 10px 0; font-size: 28px; letter-spacing: 4px; }
+        #ui-layer p { margin: 0; font-size: 16px; opacity: 0.8; letter-spacing: 1px; }
+
+        /* Status Indicator */
+        .status-dot {
+            display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+            background: #ff00ff; margin-right: 8px;
+            box-shadow: 0 0 10px #ff00ff; transition: 0.3s;
+        }
+        .status-dot.active { background: #00ffff; box-shadow: 0 0 15px #00ffff; }
+
+        /* Waveform */
+        #waveform-canvas {
+            position: absolute; bottom: 0; left: 0; width: 100%; height: 150px;
+            pointer-events: none; z-index: 5;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <h2>ULTRON CORE</h2>
+        <p><span class="status-dot" id="status-dot"></span><span id="status-text">SYSTEM IDLE</span></p>
+    </div>
+
+    <!-- Audio Waveform -->
+    <canvas id="waveform-canvas"></canvas>
+
+    <!-- Dependencies -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+    <script>
+        // --- 1. SETUP SCENE ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x000000);
+        
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 5.5;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // --- POST-PROCESSING (BLOOM) ---
+        // This makes the cyan and magenta physically glow on screen like neon lights
+        const renderScene = new THREE.RenderPass(scene, camera);
+        const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.1; 
+        bloomPass.strength = 1.8; // Intense neon glow
+        bloomPass.radius = 0.8;
+
+        const composer = new THREE.EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        const clock = new THREE.Clock();
+
+        // --- 2. SHADER UTILS ---
+        const noiseShader = `
+            vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
+            vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+            vec3 fade(vec3 t) { return t*t*t*(t*(t*6.0-15.0)+10.0); }
+            float cnoise(vec3 P) {
+                vec3 Pi0 = floor(P); vec3 Pi1 = Pi0 + vec3(1.0);
+                Pi0 = mod289(Pi0); Pi1 = mod289(Pi1);
+                vec3 Pf0 = fract(P); vec3 Pf1 = Pf0 - vec3(1.0);
+                vec4 ix = vec4(Pi0.x, Pi1.x, Pi0.x, Pi1.x);
+                vec4 iy = vec4(Pi0.yy, Pi1.yy);
+                vec4 iz0 = Pi0.zzzz; vec4 iz1 = Pi1.zzzz;
+                vec4 ixy = permute(permute(ix) + iy);
+                vec4 ixy0 = permute(ixy + iz0); vec4 ixy1 = permute(ixy + iz1);
+                vec4 gx0 = ixy0 * (1.0 / 7.0); vec4 gy0 = fract(floor(gx0) * (1.0 / 7.0)) - 0.5;
+                gx0 = fract(gx0); vec4 gz0 = vec4(0.5) - abs(gx0) - abs(gy0);
+                vec4 sz0 = step(gz0, vec4(0.0));
+                gx0 -= sz0 * (step(0.0, gx0) - 0.5); gy0 -= sz0 * (step(0.0, gy0) - 0.5);
+                vec4 gx1 = ixy1 * (1.0 / 7.0); vec4 gy1 = fract(floor(gx1) * (1.0 / 7.0)) - 0.5;
+                gx1 = fract(gx1); vec4 gz1 = vec4(0.5) - abs(gx1) - abs(gy1);
+                vec4 sz1 = step(gz1, vec4(0.0));
+                gx1 -= sz1 * (step(0.0, gx1) - 0.5); gy1 -= sz1 * (step(0.0, gy1) - 0.5);
+                vec3 g000 = vec3(gx0.x,gy0.x,gz0.x); vec3 g100 = vec3(gx0.y,gy0.y,gz0.y);
+                vec3 g010 = vec3(gx0.z,gy0.z,gz0.z); vec3 g110 = vec3(gx0.w,gy0.w,gz0.w);
+                vec3 g001 = vec3(gx1.x,gy1.x,gz1.x); vec3 g101 = vec3(gx1.y,gy1.y,gz1.y);
+                vec3 g011 = vec3(gx1.z,gy1.z,gz1.z); vec3 g111 = vec3(gx1.w,gy1.w,gz1.w);
+                vec4 norm0 = taylorInvSqrt(vec4(dot(g000, g000), dot(g010, g010), dot(g100, g100), dot(g110, g110)));
+                g000 *= norm0.x; g010 *= norm0.y; g100 *= norm0.z; g110 *= norm0.w;
+                vec4 norm1 = taylorInvSqrt(vec4(dot(g001, g001), dot(g011, g011), dot(g101, g101), dot(g111, g111)));
+                g001 *= norm1.x; g011 *= norm1.y; g101 *= norm1.z; g111 *= norm1.w;
+                float n000 = dot(g000, Pf0); float n100 = dot(g100, vec3(Pf1.x, Pf0.yz));
+                float n010 = dot(g010, vec3(Pf0.x, Pf1.y, Pf0.z)); float n110 = dot(g110, vec3(Pf1.xy, Pf0.z));
+                float n001 = dot(g001, vec3(Pf0.xy, Pf1.z)); float n101 = dot(g101, vec3(Pf1.x, Pf0.y, Pf1.z));
+                float n011 = dot(g011, vec3(Pf0.x, Pf1.yz)); float n111 = dot(g111, Pf1);
+                vec3 fade_xyz = fade(Pf0);
+                vec4 n_z = mix(vec4(n000, n100, n010, n110), vec4(n001, n101, n011, n111), fade_xyz.z);
+                vec2 n_yz = mix(n_z.xy, n_z.zw, fade_xyz.y);
+                float n_xyz = mix(n_yz.x, n_yz.y, fade_xyz.x); 
+                return 2.2 * n_xyz;
+            }
+        `;
+
+        // --- 3. INNER PLASMA ORB ---
+        const orbGeo = new THREE.SphereGeometry(1.0, 128, 128);
+        const orbMat = new THREE.ShaderMaterial({
+            vertexShader: `
+                uniform float audioLevel;
+                varying vec2 vUv;
+                varying vec3 vNormal;
+                varying vec3 vPosition;
+                void main() {
+                    vUv = uv;
+                    vNormal = normalize(normalMatrix * normal);
+                    vPosition = position;
+                    // Heartbeat pulse effect
+                    vec3 pulsedPos = position * (1.0 + audioLevel * 0.05);
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(pulsedPos, 1.0);
+                }
+            `,
+            fragmentShader: `
+                uniform float time;
+                varying vec2 vUv;
+                varying vec3 vNormal;
+                varying vec3 vPosition;
+                ${noiseShader}
+
+                void main() {
+                    vec3 p = normalize(vPosition);
+                    
+                    // Domain Warp
+                    vec3 warp;
+                    warp.x = cnoise(p * 2.5 + vec3(time * 0.2, 0.0, 0.0));
+                    warp.y = cnoise(p * 2.5 + vec3(0.0, time * 0.15, 0.0));
+                    warp.z = cnoise(p * 2.5 + vec3(0.0, 0.0, time * 0.2));
+                    vec3 warpedP = p + warp * 0.8; 
+
+                    float noiseMag = cnoise(warpedP * 2.0 - time * 0.2);
+                    float noiseCyan = cnoise(warpedP * 2.0 + vec3(12.34, 56.78, 90.12) + time * 0.25);
+                    
+                    vec3 col = vec3(0.02, 0.0, 0.08); // Darker base for better bloom
+                    
+                    // Magenta rivers
+                    float magMask = smoothstep(0.1, 0.8, noiseMag);
+                    col = mix(col, vec3(1.0, 0.0, 0.8), magMask);
+
+                    // Cyan rivers
+                    float cyanMask = smoothstep(0.1, 0.8, noiseCyan);
+                    col = mix(col, vec3(0.0, 1.0, 1.0), cyanMask); // Brighter cyan
+
+                    // Fire overlap
+                    float overlap = noiseMag * noiseCyan;
+                    float orangeMask = smoothstep(0.2, 0.6, overlap);
+                    col = mix(col, vec3(1.0, 0.6, 0.0), orangeMask);
+
+                    float coreMask = smoothstep(0.5, 0.8, overlap);
+                    col = mix(col, vec3(1.0, 0.9, 0.7), coreMask);
+
+                    // Bright Fresnel Rim Lighting
+                    float fresnel = pow(1.0 - max(dot(vNormal, vec3(0.0, 0.0, 1.0)), 0.0), 2.0);
+                    col += vec3(0.0, 0.8, 1.0) * fresnel * 0.8;
+
+                    gl_FragColor = vec4(col, 1.0);
+                }
+            `,
+            uniforms: { time: { value: 0 }, audioLevel: { value: 0 } }
+        });
+        const orb = new THREE.Mesh(orbGeo, orbMat);
+        scene.add(orb);
+
+        // --- 4. SWIRLING PARTICLE SHELL ---
+        const shellGeo = new THREE.SphereGeometry(1.2, 128, 128);
+        const shellMat = new THREE.ShaderMaterial({
+            vertexShader: `
+                uniform float time;
+                uniform float audioLevel;
+                varying float vNoise;
+                varying vec2 vUv;
+                ${noiseShader}
+                void main() {
+                    vUv = uv;
+                    vec3 p = position;
+                    float swirlNoise = cnoise(p * 2.0 + time * 0.2);
+                    vNoise = swirlNoise;
+                    
+                    // Expand and agitate heavily when audio is high
+                    vec3 newPos = p * (1.0 + audioLevel * 0.1) + normal * (swirlNoise * (0.04 + audioLevel*0.15));
+                    
+                    vec4 mvPosition = modelViewMatrix * vec4(newPos, 1.0);
+                    gl_PointSize = (12.0 / -mvPosition.z) * (0.5 + swirlNoise * 0.5 + audioLevel * 2.0);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                varying float vNoise;
+                varying vec2 vUv;
+                void main() {
+                    float dist = length(gl_PointCoord - vec2(0.5));
+                    if (dist > 0.5) discard;
+                    
+                    vec3 cCyan = vec3(0.0, 1.0, 1.0);
+                    vec3 cMagenta = vec3(1.0, 0.2, 0.8);
+                    
+                    float pattern = sin(vUv.y * 40.0 + vNoise * 12.0) * 0.5 + 0.5;
+                    vec3 col = mix(cMagenta, cCyan, pattern);
+                    
+                    float alpha = (0.5 - dist) * 2.0;
+                    alpha *= smoothstep(0.2, 0.8, pattern); 
+                    alpha *= 0.5 + vNoise * 0.5;
+                    
+                    gl_FragColor = vec4(col, alpha);
+                }
+            `,
+            uniforms: { time: { value: 0 }, audioLevel: { value: 0 } },
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+        const shell = new THREE.Points(shellGeo, shellMat);
+        scene.add(shell);
+
+        // --- 5. DYNAMIC GYROSCOPIC RINGS ---
+        const ringsGroup = new THREE.Group();
+        const createRing = (radius, colorHex, count, size) => {
+            const pts = [];
+            for (let i = 0; i < count; i++) {
+                const a = (i / count) * Math.PI * 2;
+                const r = radius + (Math.random() - 0.5) * 0.05;
+                const y = (Math.random() - 0.5) * 0.05;
+                pts.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+            }
+            const geo = new THREE.BufferGeometry().setFromPoints(pts);
+            const mat = new THREE.PointsMaterial({ 
+                color: new THREE.Color(colorHex), 
+                size: size, 
+                transparent: true, 
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending
+            });
+            const ring = new THREE.Points(geo, mat);
+            // Assign random rotational axes for gyroscopic effect
+            ring.userData = {
+                axisX: (Math.random() - 0.5) * 2.0,
+                axisY: (Math.random() - 0.5) * 2.0,
+                axisZ: (Math.random() - 0.5) * 2.0,
+                speed: 0.2 + Math.random() * 0.5
+            };
+            return ring;
+        };
+
+        ringsGroup.add(createRing(1.5, 0x00ffff, 2500, 0.025)); // Cyan
+        ringsGroup.add(createRing(1.7, 0xff00ff, 2500, 0.025)); // Magenta
+        ringsGroup.add(createRing(1.9, 0x0088ff, 1500, 0.02));  // Blue
+        ringsGroup.add(createRing(2.1, 0xffaa00, 1000, 0.015)); // Thin Orange
+        scene.add(ringsGroup);
+
+        // --- 6. BACKGROUND HALO ---
+        const haloCanvas = document.createElement('canvas');
+        haloCanvas.width = 512; haloCanvas.height = 512;
+        const ctx = haloCanvas.getContext('2d');
+        const gradient = ctx.createRadialGradient(256, 256, 0, 256, 256, 256);
+        gradient.addColorStop(0, 'rgba(40, 0, 80, 0.4)');
+        gradient.addColorStop(0.4, 'rgba(0, 40, 80, 0.2)');
+        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = gradient; ctx.fillRect(0, 0, 512, 512);
+        
+        const haloTex = new THREE.CanvasTexture(haloCanvas);
+        const haloMat = new THREE.SpriteMaterial({ map: haloTex, blending: THREE.AdditiveBlending, depthWrite: false });
+        const halo = new THREE.Sprite(haloMat);
+        halo.scale.set(8, 8, 1);
+        scene.add(halo);
+
+        // --- 7. AUDIO SIMULATION (AUTONOMOUS AI MIND) ---
+        const waveCanvas = document.getElementById('waveform-canvas');
+        const waveCtx = waveCanvas.getContext('2d');
+        
+        let isAiSpeaking = false;
+        let currentAudioLevel = 0.0;
+        let targetAudioLevel = 0.0;
+        
+        function resizeWaveCanvas() {
+            waveCanvas.width = window.innerWidth;
+            waveCanvas.height = 150;
+        }
+        window.addEventListener('resize', resizeWaveCanvas);
+        resizeWaveCanvas();
+
+        // Simulate an AI that thinks, speaks, and pauses autonomously
+        function aiBehaviorLoop() {
+            isAiSpeaking = Math.random() > 0.4; // 60% chance to speak
+            
+            const dot = document.getElementById('status-dot');
+            const text = document.getElementById('status-text');
+            
+            if (isAiSpeaking) {
+                dot.classList.add('active');
+                text.innerText = "PROCESSING RESPONSE...";
+                text.style.color = "#00ffff";
+            } else {
+                dot.classList.remove('active');
+                text.innerText = "SYSTEM IDLE";
+                text.style.color = "#ff00ff";
+            }
+
+            // Next behavior change in 2 to 6 seconds
+            setTimeout(aiBehaviorLoop, 2000 + Math.random() * 4000);
+        }
+        
+        // Start perfectly idle, waiting for the real Python backend to trigger state changes.
+        // (Random simulation disabled as requested)
+        // setTimeout(aiBehaviorLoop, 1500);
+
+        // Generate rapid voice fluctuations when speaking
+        setInterval(() => {
+            if (isAiSpeaking) {
+                // Modulate voice level randomly like speech syllables
+                targetAudioLevel = 0.3 + Math.random() * 0.7;
+            } else {
+                targetAudioLevel = 0.0;
+            }
+        }, 100);
+
+        const NUM_BARS = 70; // Fewer bars, exact density of the reference image
+        let barHeights = new Array(NUM_BARS).fill(0);
+
+        function drawWaveform(time) {
+            waveCtx.clearRect(0, 0, waveCanvas.width, waveCanvas.height);
+            
+            let cy = waveCanvas.height / 2;
+            let w = waveCanvas.width;
+            
+            // Constrain width to look like a neat center block
+            let totalWidth = w * 0.8; 
+            if (totalWidth > 1200) totalWidth = 1200; // Prevent stretching on ultrawide
+            let spacing = totalWidth / NUM_BARS; 
+            
+            // CRITICAL FIX: Ensure barWidth is always significantly smaller than spacing!
+            let barWidth = Math.max(3, spacing * 0.55); 
+            let startX = (w - totalWidth) / 2; 
+            
+            // Reduced amplitude multiplier to prevent crazy spikes
+            let ampLevel = Math.max(0.1, currentAudioLevel * 1.5); 
+            
+            waveCtx.lineCap = 'round';
+            waveCtx.lineWidth = barWidth;
+            waveCtx.shadowBlur = 0; // Pure, crisp vectors
+
+            for (let i = 0; i < NUM_BARS; i++) {
+                let nx = i / NUM_BARS; // 0.0 to 1.0
+                
+                let targetHeight = 0;
+                
+                if (isAiSpeaking) {
+                    let freq = Math.sin(nx * 80.0 + time * 35.0);
+                    let noise = Math.random();
+                    // Reduced max base height from 60 to 35
+                    targetHeight = (Math.abs(freq) * 0.6 + noise * 0.4) * 35.0; 
+                } else {
+                    targetHeight = 0.0; // Completely flat line when not speaking
+                }
+
+                // Envelope: Smooth taper at the edges
+                let edgeDampen = Math.sin(nx * Math.PI); 
+                targetHeight *= edgeDampen;
+                
+                targetHeight *= ampLevel;
+                
+                // Snappy interpolation
+                barHeights[i] += (targetHeight - barHeights[i]) * 0.4; 
+                
+                // STRICT CAP: Prevent bars from ever touching the 3D core (reduced from 65 to 35)
+                let h = Math.max(3, Math.min(barHeights[i], 35)); 
+                
+                let x = startX + i * spacing;
+
+                let colorMix = Math.abs(nx * 2.0 - 1.0);
+                let r = Math.floor(colorMix * 255);
+                let g = Math.floor((1.0 - colorMix) * 255);
+                let b = 255;
+                
+                waveCtx.strokeStyle = `rgba(${r}, ${g}, ${b}, 1.0)`; 
+                
+                waveCtx.beginPath();
+                waveCtx.moveTo(x, cy - h);
+                waveCtx.lineTo(x, cy + h);
+                waveCtx.stroke();
+            }
+        }
+
+        // --- 8. ANIMATION LOOP & KINETIC MOTION ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        let simTime = 0;
+        let speedMultiplier = 1.0;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            const rawTime = clock.getElapsedTime();
+
+            // Smoothly interpolate audio level
+            currentAudioLevel += (targetAudioLevel - currentAudioLevel) * 0.15;
+            
+            // When AI speaks, increase global simulation speed dramatically. 
+            // When idle, slow down to a near-halt (0.1) so the sphere is calm.
+            const targetSpeed = isAiSpeaking ? 4.0 : 0.1;
+            speedMultiplier += (targetSpeed - speedMultiplier) * 0.05;
+            
+            simTime += delta * speedMultiplier;
+
+            // Update shader times & audio
+            orbMat.uniforms.time.value = simTime;
+            shellMat.uniforms.time.value = simTime;
+            orbMat.uniforms.audioLevel.value = currentAudioLevel;
+            shellMat.uniforms.audioLevel.value = currentAudioLevel;
+            
+            // Orb and Shell base rotation
+            orb.rotation.y = simTime * 0.05;
+            shell.rotation.y = simTime * -0.08;
+            shell.rotation.z = Math.sin(simTime * 0.1) * 0.1;
+            
+            // Gyroscopic Ring Motion!
+            // The rings spin faster and on chaotic axes when AI speaks
+            ringsGroup.children.forEach(ring => {
+                ring.rotation.x += ring.userData.axisX * ring.userData.speed * delta * speedMultiplier;
+                ring.rotation.y += ring.userData.axisY * ring.userData.speed * delta * speedMultiplier;
+                ring.rotation.z += ring.userData.axisZ * ring.userData.speed * delta * speedMultiplier;
+            });
+
+            drawWaveform(rawTime);
+
+            // Use Composer for Bloom!
+            composer.render();
+        }
+
+        animate();
+    </script>
+</body>
+</html>
